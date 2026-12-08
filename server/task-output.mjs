@@ -4,7 +4,7 @@ const text = value => typeof value === 'string' ? value : ''
 
 export function parseMessage(task, data, addEvent) {
   if (!object(data)) return
-  const message = value => { if (text(value)) task.lastMessage = shrink(value, 500) }
+  const message = value => { if (text(value)) { task.lastMessage = shrink(value, 500); task.report = value.slice(0, 100000) } }
   const failure = value => { task.failure = shrink(value, 500); addEvent(task, task.failure, 'error') }
   if (task.provider === 'claude') {
     if (data.type === 'system' && text(data.session_id)) task.threadId = data.session_id

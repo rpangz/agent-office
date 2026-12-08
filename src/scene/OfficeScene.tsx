@@ -296,7 +296,7 @@ export default function OfficeScene({ selected, tasks, onSelect, overview = fals
     return () => window.clearTimeout(timeout)
   }, [tasks, now])
   return <div className="office-3d-shell" data-office-theme={preferences.theme} data-office-motion={effectivePreferences.motion} data-layout-transition={presentation.phase} aria-busy={presentation.phase !== 'ready'}>
-    <Canvas shadows dpr={[1, 1.5]} gl={{ antialias: true, alpha: false }} onPointerMissed={() => { }}>
+    <Canvas shadows dpr={[1, 1.25]} gl={{ antialias: false, alpha: false }} onPointerMissed={() => { }}>
       <Studio key={presentation.key} selected={selected} tasks={tasks} onSelect={onSelect} now={now} overlayId={overlayId} layout={layout} visibleSeats={visibleSeats} distantSeats={distantSeats} overview={overview} preferences={effectivePreferences}/>
     </Canvas>
     {presentation.phase === 'closing' && <div className="scene-layout-loading" role="status">{tr('Loading 3D office…')}</div>}

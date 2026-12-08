@@ -1,0 +1,37 @@
+
+services:
+  agent-office:
+    container_name: agent-office
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    restart: unless-stopped
+    init: true
+
+    ports:
+      - "127.0.0.1:4300:4300"
+      - "${SERVER_LAN_IP}:4300:4300"
+
+    environment:
+      NODE_ENV: production
+      PORT: 4300
+      HOST: 0.0.0.0
+      HOME: /home/node
+      AGENT_OFFICE_DATA_DIR: /data
+      AGENT_OFFICE_WORKSPACE: /workspace
+      AGENT_OFFICE_ALLOWED_HOSTS: "${SERVER_LAN_IP}"
+
+    volumes:
+      - agent-office-data:/data
+      - ./workspace:/workspace
+      - agent-office-codex:/home/node/.codex
+
+    stop_grace_period: 30s
+
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  agent-office-data:
+  agent-office-codex:

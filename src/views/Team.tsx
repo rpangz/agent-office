@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ArrowRight, Pencil, Plus, Trash2, X } from 'lucide-react';
-import type { AgentId, Department, OfficeAgent, OfficeTask } from '../types';
+import type { AgentId, Department, OfficeAgent, OfficeTask, Skill } from '../types';
 import { DEPARTMENTS, displayAgentText, suggestDepartment, useAgents } from '../agents';
 import { useLanguage } from '../locales/i18n';
 import { Avatar, Dot } from '../components/Avatar';
@@ -10,8 +10,10 @@ import { Modal } from '../components/Modal';
 type AgentInput = Omit<OfficeAgent, 'id' | 'short'>;
 const blank: AgentInput = { name: '', role: '', specialty: '', department: 'general', color: '#8b82ff' };
 
-export function Team({ tasks, onTask, onSave, onDelete, connected, demo }: {
+export function Team({ tasks, skills, onAssignSkills, onTask, onSave, onDelete, connected, demo }: {
   tasks: OfficeTask[];
+  skills: Skill[];
+  onAssignSkills: (agentId: string, skillIds: string[]) => Promise<boolean>;
   onTask: (id: AgentId) => void;
   onSave: (agent: AgentInput, id?: string) => Promise<boolean>;
   onDelete: (id: string) => Promise<boolean>;
@@ -71,7 +73,7 @@ export function Team({ tasks, onTask, onSave, onDelete, connected, demo }: {
       return <article className="agent-card" key={a.id}><div className="agent-card-accent" style={{ background: a.color }}/>
         <div className="agent-card-row"><Avatar id={a.id} size="lg"/><span className={`pill-status ${working ? 'running' : 'idle'}`}><Dot status={working ? 'running' : 'idle'}/>{working ? tr('Working') : tr('Available')}</span></div>
         <h2>{a.name}</h2><span className="agent-role"><Icon size={16}/>{displayAgentText(a, 'role', tr)}</span><p>{displayAgentText(a, 'specialty', tr)}</p>
-        <span className="department-pill">{tr(DEPARTMENTS.find(dep => dep.id === a.department)?.name || 'Shared workstations')}</span>
+        <span className="department-pill">{tr(DEPARTMENTS.find(dep => dep.id === a.department)?.name || 'Shared workstations')}</span>     {skills.length > 0 && <details className="agent-skills"><summary>{tr('Assigned skills')} · {a.skillIds?.length || 0}</summary><div>{skills.map(skill => <label key={skill.id}><input type="checkbox" checked={a.skillIds?.includes(skill.id) || false} disabled={!connected || busy} onChange={event => { const next = new Set(a.skillIds || []); event.target.checked ? next.add(skill.id) : next.delete(skill.id); void onAssignSkills(a.id, [...next]); }}/>{skill.name}{!skill.enabled && ` (${tr('Disabled')})`}</label>)}</div></details>}
         <div className="agent-card-foot"><span>{tasks.filter(t => t.agentId === a.id).length} {tr('total tasks')}</span><div className="roster-actions">
           <button title={tr('Edit agent')} aria-label={`${tr('Edit agent')} ${a.name}`} onClick={() => open(a)} disabled={!connected || busy}><Pencil size={15}/></button>
           <button title={tr('Remove agent')} aria-label={`${tr('Remove agent')} ${a.name}`} onClick={() => remove(a)} disabled={!connected || working || busy}><Trash2 size={15}/></button>

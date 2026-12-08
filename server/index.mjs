@@ -7,9 +7,10 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { discoverProviders, foldersOverlap, providerCommand } from './providers.mjs'
 import { DEFAULT_AGENTS, makeAgent, validStoredAgents, validateAgent } from './agents.mjs'
-import { composeAgentPrompt } from './agent-prompt.mjs'
+import { composeAgentPromptWithSkills } from './agent-prompt.mjs'
 import { jsonLines, parseMessage, shrink } from './task-output.mjs'
 import { terminateProcess } from './processes.mjs'
+import { appendSkillAudit, DEFAULT_SKILL_ID, loadMarkdownSkill, loadSkillFile, makeSkill, validateSkill } from './skills.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(HERE, '..')
@@ -17,11 +18,16 @@ const ROOT = resolve(HERE, '..')
 // keeps the existing .local/tasks.json location for backwards compatibility.
 const STORE = join(process.env.AGENT_OFFICE_DATA_DIR || join(ROOT, '.local'), 'tasks.json')
 const AGENT_STORE = join(dirname(STORE), 'agents.json')
+const SKILL_STORE = join(dirname(STORE), 'skills.json')
+const SKILL_AUDIT = join(dirname(STORE), 'skill-audit.jsonl')
 const PORT = Number(process.env.PORT || 4300)
 const MAX_TASKS = 150
 const MAX_PROMPT = 10000
 const INSTANCE_ID = process.env.AGENT_OFFICE_INSTANCE_ID || randomUUID()
 let agents = DEFAULT_AGENTS.map(agent => ({ ...agent }))
+let skills = []
+let skillsReadable = true
+let skillsPersistChain = Promise.resolve()
 let agentsPersistChain = Promise.resolve()
 const active = new Map()
 const clients = new Set()
@@ -36,16 +42,33 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error('Port m
 
 const providers = discoverProviders()
 const app = express()
+const allowedHosts = new Set([
+  'localhost',
+  '127.0.0.1',
+  ...(process.env.AGENT_OFFICE_ALLOWED_HOSTS || '')
+    .split(',')
+    .map(host => host.trim())
+    .filter(Boolean),
+])
 app.disable('x-powered-by')
 app.use((req, res, next) => {
   // Protect static content too: an untrusted Host must not load a usable office.
   const host = req.headers.host
-  if (typeof host !== 'string' || !/^(localhost|127\.0\.0\.1)(?::\d{1,5})?$/.test(host)) {
+  const [hostname, requestPort] = typeof host === 'string' ? host.split(':') : []
+  if (!allowedHosts.has(hostname) || (requestPort && requestPort !== String(PORT))) {
     return res.status(403).json({ error: 'Host não autorizado.' })
   }
   const origin = req.headers.origin
-  const allowed = origin && ['127.0.0.1', 'localhost'].some(host =>
-    origin === `http://${host}:${PORT}` || origin === `http://${host}:5173`)
+  const allowed = origin && (() => {
+    try {
+      const parsed = new URL(origin)
+      return parsed.protocol === 'http:' &&
+        allowedHosts.has(parsed.hostname) &&
+        (parsed.port === String(PORT) || parsed.port === '5173')
+    } catch {
+      return false
+    }
+  })()
   if (origin && !allowed) return res.status(403).json({ error: 'Origem não autorizada.' })
   // Fetch metadata covers browsers which omit Origin; local CLI clients remain supported.
   if (req.path.startsWith('/api') && req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Origem não autorizada.' })
@@ -75,7 +98,8 @@ function snapshot() {
     defaultWorkspace: process.env.AGENT_OFFICE_WORKSPACE || ROOT,
     agents,
     tasks: tasks.map(visible),
-    storage: { historyReadable, agentsReadable, historyWriteError },
+    skills,
+    storage: { historyReadable, agentsReadable, skillsReadable, historyWriteError },
   }
 }
 
@@ -104,6 +128,37 @@ function changeAgents(edit) {
     return update
   })
   agentsPersistChain = operation.then(() => {}, error => console.error('Could not save agents:', error.message))
+  return operation
+}
+
+async function loadSkills() {
+  try {
+    const builtinSkills = [
+      'system-analysis-web-security',
+      'system-analysis',
+      'php-web-development',
+      'pentester',
+      'network-security',
+    ].map(id => ({ id, path: join(ROOT, 'skills', id, 'SKILL.md') }))
+    const stored = await loadSkillFile(SKILL_STORE)
+    const builtin = await Promise.all(builtinSkills.map(({ id, path }) => loadMarkdownSkill(path, id)))
+    const byId = new Map([...builtin, ...stored].map(skill => [skill.id, skill]))
+    skills = [...byId.values()]
+  } catch (error) { skillsReadable = false; console.error('Could not load skills:', error.message) }
+}
+
+async function changeSkills(edit, event) {
+  const operation = skillsPersistChain.then(async () => {
+    if (!skillsReadable) throw new Error('Existing skills are unreadable; refusing to overwrite them.')
+    const update = edit(skills)
+    if (update.error) return update
+    await atomicWrite(SKILL_STORE, JSON.stringify(update.next, null, 2))
+    skills = update.next
+    await appendSkillAudit(SKILL_AUDIT, event(update)).catch(error => console.error('Could not audit skill change:', error.message))
+    notifyState()
+    return update
+  })
+  skillsPersistChain = operation.then(() => {}, error => console.error('Could not save skills:', error.message))
   return operation
 }
 
@@ -154,7 +209,7 @@ async function loadHistory() {
       typeof task.workspace === 'string' && ['running', 'completed', 'failed', 'cancelled', 'interrupted'].includes(task.status) &&
       ['thinking', 'coding', 'researching', 'finishing', 'idle'].includes(task.phase) &&
       typeof task.createdAt === 'string' && typeof task.updatedAt === 'string' && optionalText(task.finishedAt) &&
-      optionalText(task.agentName) && optionalText(task.failure) &&
+      optionalText(task.agentName) && optionalText(task.failure) && optionalText(task.report) &&
       (task.provider == null || ['codex', 'claude', 'gemini'].includes(task.provider)) &&
       (task.usage == null || (object(task.usage) && ['input_tokens', 'output_tokens'].every(key => task.usage[key] == null ||
         (typeof task.usage[key] === 'number' && Number.isFinite(task.usage[key]))))) &&
@@ -171,24 +226,82 @@ async function loadHistory() {
 }
 
 app.get('/api/state', (_req, res) => res.json(snapshot()))
+app.get('/api/skills', (_req, res) => res.json({ skills }))
+app.post('/api/skills', async (req, res) => {
+  if (!skillsReadable) return res.status(503).json({ error: 'Skill library is unreadable.' })
+  const error = validateSkill(req.body)
+  if (error) return res.status(400).json({ error })
+  try {
+    const result = await changeSkills(current => {
+      const skill = makeSkill(req.body)
+      return { next: [...current, skill], skill }
+    }, update => ({ action: 'created', skillId: update.skill.id, name: update.skill.name }))
+    res.status(201).json({ skill: result.skill })
+  } catch { res.status(500).json({ error: 'Could not save skill.' }) }
+})
+app.put('/api/skills/:id', async (req, res) => {
+  const error = validateSkill(req.body)
+  if (error) return res.status(400).json({ error })
+  try {
+    const result = await changeSkills(current => {
+      const previous = current.find(skill => skill.id === req.params.id)
+      if (!previous) return { status: 404, error: 'Skill not found.' }
+      const skill = makeSkill(req.body, previous.id, new Date().toISOString(), previous)
+      return { next: current.map(item => item.id === skill.id ? skill : item), skill }
+    }, update => ({ action: 'updated', skillId: update.skill.id, name: update.skill.name }))
+    if (result.error) return res.status(result.status).json({ error: result.error })
+    res.json({ skill: result.skill })
+  } catch { res.status(500).json({ error: 'Could not save skill.' }) }
+})
+app.delete('/api/skills/:id', async (req, res) => {
+  try {
+    const result = await changeSkills(current => {
+      const skill = current.find(item => item.id === req.params.id)
+      if (!skill) return { status: 404, error: 'Skill not found.' }
+      return { next: current.filter(item => item.id !== req.params.id), skill }
+    }, update => ({ action: 'deleted', skillId: update.skill.id, name: update.skill.name }))
+    if (result.error) return res.status(result.status).json({ error: result.error })
+    agents = agents.map(agent => agent.skillIds?.includes(req.params.id) ? { ...agent, skillIds: agent.skillIds.filter(id => id !== req.params.id) } : agent)
+    await changeAgents(current => ({ next: current.map(agent => agent.skillIds?.includes(req.params.id) ? { ...agent, skillIds: agent.skillIds.filter(id => id !== req.params.id) } : agent) }))
+    res.json({ ok: true })
+  } catch { res.status(500).json({ error: 'Could not delete skill.' }) }
+})
+app.post('/api/skills/:id/:state', async (req, res) => {
+  if (!['enable', 'disable'].includes(req.params.state)) return res.status(400).json({ error: 'Invalid skill state.' })
+  try {
+    const result = await changeSkills(current => {
+      const previous = current.find(skill => skill.id === req.params.id)
+      if (!previous) return { status: 404, error: 'Skill not found.' }
+      const skill = { ...previous, enabled: req.params.state === 'enable', updatedAt: new Date().toISOString() }
+      return { next: current.map(item => item.id === skill.id ? skill : item), skill }
+    }, update => ({ action: update.skill.enabled ? 'enabled' : 'disabled', skillId: update.skill.id, name: update.skill.name }))
+    if (result.error) return res.status(result.status).json({ error: result.error })
+    res.json({ skill: result.skill })
+  } catch { res.status(500).json({ error: 'Could not update skill state.' }) }
+})
 app.post('/api/agents', async (req, res) => {
-  const error = validateAgent(req.body)
+  const payload = { ...req.body, skillIds: req.body?.skillIds ?? [DEFAULT_SKILL_ID] }
+  const error = validateAgent(payload)
+  if (!error && (req.body.skillIds || []).some(id => !skills.some(skill => skill.id === id))) return res.status(400).json({ error: 'Unknown skill assignment.' })
   if (error) return res.status(400).json({ error })
   try {
     const { agent } = await changeAgents(current => {
-      const agent = makeAgent(req.body)
+      const agent = makeAgent(payload)
       return { next: [...current, agent], agent }
     })
     res.status(201).json({ agent })
   } catch { res.status(500).json({ error: 'Could not save agent profile.' }) }
 })
 app.put('/api/agents/:id', async (req, res) => {
-  const error = validateAgent(req.body)
+  const existing = agents.find(item => item.id === req.params.id)
+  const payload = { ...req.body, skillIds: req.body?.skillIds ?? existing?.skillIds ?? [DEFAULT_SKILL_ID] }
+  const error = validateAgent(payload)
+  if (!error && (req.body.skillIds || []).some(id => !skills.some(skill => skill.id === id))) return res.status(400).json({ error: 'Unknown skill assignment.' })
   if (error) return res.status(400).json({ error })
   try {
     const result = await changeAgents(current => {
       if (!current.some(agent => agent.id === req.params.id)) return { status: 404, error: 'Agent not found.' }
-      const agent = makeAgent(req.body, req.params.id)
+      const agent = makeAgent(payload, req.params.id)
       return { next: current.map(item => item.id === agent.id ? agent : item), agent }
     })
     if (result.error) return res.status(result.status).json({ error: result.error })
@@ -283,7 +396,10 @@ app.post('/api/tasks', async (req, res) => {
     return res.status(409).json({ error: 'Task stopped before launch.' })
   }
 
-  const executionPrompt = composeAgentPrompt(agent, task.prompt)
+  const selectedSkills = skills.filter(skill => skill.enabled && (agent.skillIds?.includes(skill.id) || skill.id === DEFAULT_SKILL_ID)).slice(0, 8)
+  task.skillsUsed = selectedSkills.map(skill => ({ id: skill.id, name: skill.name }))
+  await persistHistory().catch(() => {})
+  const executionPrompt = composeAgentPromptWithSkills(agent, task.prompt, selectedSkills)
   const { command, args, input } = providerCommand(provider, canonical, executionPrompt)
   let child
   try { child = spawn(command, args, { cwd: canonical, shell: false, windowsHide: true,
@@ -356,7 +472,8 @@ app.post('/api/tasks/:id/cancel', async (req, res) => {
   }
 })
 
-await Promise.all([loadHistory(), loadAgents()])
+await Promise.all([loadHistory(), loadAgents(), loadSkills()])
+if (skills.some(skill => skill.id === DEFAULT_SKILL_ID)) agents = agents.map(agent => agent.skillIds?.length ? agent : { ...agent, skillIds: [DEFAULT_SKILL_ID] })
 if (existsSync(join(ROOT, 'dist', 'index.html'))) {
   app.use(express.static(join(ROOT, 'dist')))
   app.get('/', (_req, res) => res.sendFile(join(ROOT, 'dist', 'index.html')))
@@ -367,7 +484,7 @@ app.use((error, _req, res, _next) => {
   const status = error.type === 'entity.too.large' ? 413 : error instanceof SyntaxError ? 400 : 500
   res.status(status).json({ error: status === 413 ? 'Request body is too large.' : status === 400 ? 'Invalid JSON body.' : 'Internal server error.' })
 })
-const server = app.listen(PORT, '127.0.0.1', () => {
+const server = app.listen(PORT, process.env.HOST || '127.0.0.1', () => {
   console.log(`Agent Office API: http://127.0.0.1:${PORT}`)
   for (const provider of providers) console.log(`${provider.name}: ${provider.available ? 'detected' : 'not found'}`)
 })

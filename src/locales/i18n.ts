@@ -308,11 +308,9 @@ export function initialLocale(): Locale {
     const stored = resolveLocale(localStorage.getItem(localeStorageKey))
     if (stored) return stored
   } catch { /* Storage can be disabled in private browsing. */ }
-  for (const hint of navigator.languages || [navigator.language]) {
-    const locale = resolveLocale(hint)
-    if (locale) return locale
-  }
-  return 'en'
+  // Use Indonesian for a new office instead of inheriting Spanish/Portuguese
+  // from the host browser. Explicit choices saved in localStorage still win.
+  return 'id'
 }
 
 export type LanguageContextValue = {

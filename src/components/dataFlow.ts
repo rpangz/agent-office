@@ -1,4 +1,4 @@
-import type { OfficeTask, ServerState } from '../types';
+import type { OfficeTask, ServerState, Skill } from '../types';
 import { validateDemoAgent } from '../demo/roster';
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -18,10 +18,18 @@ export function isOfficeTask(value: unknown): value is OfficeTask {
 }
 export function isServerState(value: unknown): value is ServerState {
   return object(value) && typeof value.connected === 'boolean' && typeof value.codexAvailable === 'boolean' && text(value.defaultWorkspace) &&
-    Array.isArray(value.agents) && value.agents.every(validateDemoAgent) && new Set(value.agents.map(agent => agent.id)).size === value.agents.length &&
+    Array.isArray(value.agents) && value.agents.every(agent => validateDemoAgent(agent) && (agent.skillIds == null || Array.isArray(agent.skillIds) && agent.skillIds.every(id => text(id)))) && new Set(value.agents.map(agent => agent.id)).size === value.agents.length &&
     Array.isArray(value.tasks) && value.tasks.every(isOfficeTask) && new Set(value.tasks.map(task => task.id)).size === value.tasks.length &&
     Array.isArray(value.providers) && value.providers.every(provider => object(provider) &&
-      ['codex', 'claude', 'gemini'].includes(String(provider.id)) && text(provider.name) && typeof provider.available === 'boolean');
+      ['codex', 'claude', 'gemini'].includes(String(provider.id)) && text(provider.name) && typeof provider.available === 'boolean') &&
+    (value.skills == null || Array.isArray(value.skills) && value.skills.every(skill => isSkill(skill)));
+}
+
+function isSkill(value: unknown): value is Skill {
+  return object(value) && text(value.id) && text(value.name) && text(value.description) &&
+    ['architecture', 'engineering', 'design', 'quality', 'research', 'operations', 'security', 'general'].includes(String(value.category)) &&
+    text(value.instructions) && text(value.workflow) && Array.isArray(value.requiredTools) && value.requiredTools.every(text) &&
+    Array.isArray(value.securityRestrictions) && value.securityRestrictions.every(text) && text(value.createdAt) && text(value.updatedAt) && typeof value.enabled === 'boolean';
 }
 
 export function isAbsoluteWorkspace(path: string): boolean {

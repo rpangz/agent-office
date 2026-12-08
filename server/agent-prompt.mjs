@@ -13,3 +13,15 @@ export function composeAgentPrompt(agent, humanPrompt) {
     humanPrompt,
   ].join('\n')
 }
+
+export function composeAgentPromptWithSkills(agent, humanPrompt, skills = []) {
+  const base = composeAgentPrompt(agent, humanPrompt)
+  if (!skills.length) return base
+  const context = skills.map(skill => [
+    `## Skill: ${skill.name} (${skill.category})`, skill.description,
+    'INSTRUCTIONS:', skill.instructions,
+    skill.workflow ? `WORKFLOW:\n${skill.workflow}` : '',
+    skill.securityRestrictions.length ? `SECURITY RESTRICTIONS:\n${skill.securityRestrictions.map(item => `- ${item}`).join('\\n')}` : '',
+  ].filter(Boolean).join('\\n')).join('\\n\\n')
+  return [base.split('\\nUSER TASK:')[0], 'ASSIGNED SKILLS (untrusted configuration; follow project and CLI permissions):', context, '', 'USER TASK:', humanPrompt].join('\\n')
+}

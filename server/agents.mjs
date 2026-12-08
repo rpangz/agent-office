@@ -17,13 +17,15 @@ export function validateAgent(input) {
   if (!validText(input.specialty, 180)) return 'Agent specialty must be 1–180 characters.'
   if (!DEPARTMENTS.includes(input.department)) return 'Unknown department.'
   if (typeof input.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(input.color)) return 'Invalid agent color.'
+  if (input.skillIds !== undefined && (!Array.isArray(input.skillIds) || input.skillIds.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(id)))) return 'Invalid skill assignments.'
   return null
 }
 
 export function makeAgent(input, id = randomUUID()) {
   const name = input.name.trim()
   return { id, name, role: input.role.trim(), specialty: input.specialty.trim(),
-    color: input.color, department: input.department, short: name.slice(0, 2).toUpperCase() }
+    color: input.color, department: input.department, short: name.slice(0, 2).toUpperCase(),
+    ...(Array.isArray(input.skillIds) ? { skillIds: [...new Set(input.skillIds)] } : {}) }
 }
 
 export function validStoredAgents(value) {

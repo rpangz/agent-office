@@ -2,6 +2,20 @@ export type AgentId = string
 export type Department = 'architecture' | 'engineering' | 'design' | 'quality' | 'research' | 'operations' | 'security' | 'data' | 'general'
 export type ProviderId = 'codex' | 'claude' | 'gemini'
 export interface ProviderInfo { id: ProviderId; name: string; available: boolean }
+export type SkillCategory = 'architecture' | 'engineering' | 'design' | 'quality' | 'research' | 'operations' | 'security' | 'general'
+export interface Skill {
+  id: string
+  name: string
+  description: string
+  category: SkillCategory
+  instructions: string
+  workflow: string
+  requiredTools: string[]
+  securityRestrictions: string[]
+  createdAt: string
+  updatedAt: string
+  enabled: boolean
+}
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 export type TaskPhase = 'thinking' | 'coding' | 'researching' | 'finishing' | 'idle'
 export interface OfficeAgent {
@@ -12,6 +26,7 @@ export interface OfficeAgent {
   color: string
   short: string
   department: Department
+  skillIds?: string[]
 }
 export interface TaskEvent { id: string; at: string; kind: string; message: string }
 export interface OfficeTask {
@@ -27,13 +42,15 @@ export interface OfficeTask {
   updatedAt: string
   finishedAt: string | null
   lastMessage: string
+  report?: string
   events: TaskEvent[]
   threadId: string | null
   failure?: string
   exitCode?: number | null
   usage?: { input_tokens?: number; output_tokens?: number } | null
+  skillsUsed?: Array<{ id: string; name: string }>
 }
-export interface ServerState { connected: boolean; codexAvailable: boolean; providers: ProviderInfo[]; defaultWorkspace: string; tasks: OfficeTask[]; agents: OfficeAgent[] }
+export interface ServerState { connected: boolean; codexAvailable: boolean; providers: ProviderInfo[]; defaultWorkspace: string; tasks: OfficeTask[]; agents: OfficeAgent[]; skills?: Skill[] }
 
 export const DEFAULT_AGENTS: OfficeAgent[] = [
   { id: 'atlas', name: 'Atlas', role: 'Tech Lead', specialty: 'Architecture & planning', color: '#8b82ff', short: 'AT', department: 'architecture' },

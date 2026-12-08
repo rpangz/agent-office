@@ -17,7 +17,7 @@ export default defineConfig(({ mode }) => ({
     },
   },
   server: {
-    host: '127.0.0.1',
+    host: '0.0.0.0',
     port: 5173,
     strictPort: true,
     // Live Codex jobs write private fixtures here; Windows may lock these files

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, Command, Info, Wifi, WifiOff, X } from 'lucide-react';
-import { demoTasks, type AgentId, type OfficeAgent, type OfficeTask, type ProviderId, type ServerState } from './types';
+import { demoTasks, type AgentId, type OfficeAgent, type OfficeTask, type ProviderId, type ServerState, type Skill } from './types';
 import { AgentsContext } from './agents';
 import { useLanguage } from './locales/i18n';
 import type { View } from './views/types';
@@ -13,12 +13,15 @@ import { Studio } from './views/Studio';
 import { TaskList } from './views/Tasks';
 import { Team } from './views/Team';
 import { Settings } from './views/Settings';
+import { Skills } from './views/Skills';
+import { Reports } from './views/Reports';
 import { OfficePreferencesContext } from './scene/OfficePreferencesContext';
 import { loadOfficePreferences, normalizeOfficePreferences, OFFICE_PREFERENCES_KEY } from './scene/officePreferences';
 import { loadDemoRoster, makeDemoAgent, saveDemoRoster, validateDemoAgent } from './demo/roster';
 
 const PUBLIC_DEMO = import.meta.env.MODE === 'public-demo';
 const EMPTY_AGENTS: OfficeAgent[] = [];
+const DEMO_SKILLS: Skill[] = [{ id: 'demo-review', name: 'Safe code review', description: 'Review changes with a security-first checklist.', category: 'quality', instructions: 'Inspect the requested change, identify regressions, and report evidence for each finding.', workflow: 'Read relevant files, inspect callers, run focused checks, summarize risks.', requiredTools: ['codex'], securityRestrictions: ['Do not expose secrets.'], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), enabled: true }];
 type Toast = { message: string; kind: 'success' | 'error' | 'info' };
 
 export default function App() {
@@ -26,13 +29,14 @@ export default function App() {
   const [view, setView] = useState<View>('studio');
   const [selected, setSelected] = useState<AgentId>('nova');
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
-  const [demo, setDemo] = useState(true);
+  const [demo, setDemo] = useState(PUBLIC_DEMO);
   const [demoData, setDemoData] = useState(demoTasks);
   const [server, setServer] = useState<ServerState | null>(null);
   const [online, setOnline] = useState(false);
   const [loading, setLoading] = useState(!PUBLIC_DEMO);
   const [stateError, setStateError] = useState(false);
   const [demoRoster, setDemoRoster] = useState<OfficeAgent[]>(loadDemoRoster);
+  const [demoSkills, setDemoSkills] = useState<Skill[]>(DEMO_SKILLS);
   const [workspace, setWorkspace] = useState('');
   const [officePreferences, setOfficePreferences] = useState(loadOfficePreferences);
   const [provider, setProvider] = useState<ProviderId>(() => {
@@ -53,6 +57,7 @@ export default function App() {
   const pendingState = useRef<AbortController | null>(null);
   const workspaceTouched = useRef(false);
   const agents = demo ? demoRoster : server?.agents ?? EMPTY_AGENTS;
+  const skills = demo ? demoSkills : server?.skills ?? [];
   // Created-task history survives agent removal; bundled samples belong to the sample crew only.
   const tasks = useMemo(() => demo ? demoData.filter(task => !bundledDemoIds.has(task.id) || agents.some(agent => agent.id === task.agentId)) : server?.tasks ?? [], [demo, demoData, server, agents]);
   const resolvedSelected = agents.some(agent => agent.id === selected) ? selected : agents[0]?.id ?? '';
@@ -221,6 +226,28 @@ export default function App() {
       selectAgent(agent.id); notice(tr(id ? 'Agent updated' : 'Agent created')); return true;
     } catch (error) { notice(error instanceof Error ? error.message : tr('Unable to save agent'), 'error'); return false; }
   }
+  async function saveSkill(input: Omit<Skill, 'id' | 'createdAt' | 'updatedAt'>, id?: string) {
+    if (demo) { const stamp = new Date().toISOString(); const skill = { ...input, id: id || 'demo-' + crypto.randomUUID(), createdAt: id ? (demoSkills.find(item => item.id === id)?.createdAt || stamp) : stamp, updatedAt: stamp }; setDemoSkills(current => id ? current.map(item => item.id === id ? skill : item) : [...current, skill]); notice(tr(id ? 'Skill updated' : 'Skill created')); return true }
+    if (!online) { notice(tr('API OFFLINE'), 'error'); return false }
+    try { const response = await fetch(id ? '/api/skills/' + encodeURIComponent(id) : '/api/skills', { method: id ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(15000) }); const result = await readResponse(response, tr('Unable to save skill')); if (!result.skill) throw new Error(tr('Unable to save skill')); void reloadState(); notice(tr(id ? 'Skill updated' : 'Skill created')); return true } catch (error) { notice(error instanceof Error ? error.message : tr('Unable to save skill'), 'error'); return false }
+  }
+  async function deleteSkill(id: string) {
+    if (demo) { setDemoSkills(current => current.filter(skill => skill.id !== id)); setDemoRoster(current => current.map(agent => ({ ...agent, skillIds: agent.skillIds?.filter(skillId => skillId !== id) }))); notice(tr('Skill removed')); return true }
+    if (!online) { notice(tr('API OFFLINE'), 'error'); return false }
+    try { const response = await fetch('/api/skills/' + encodeURIComponent(id), { method: 'DELETE', signal: AbortSignal.timeout(15000) }); const result = await readResponse(response, tr('Unable to delete skill')); if (result.ok !== true) throw new Error(tr('Unable to delete skill')); void reloadState(); notice(tr('Skill removed')); return true } catch (error) { notice(error instanceof Error ? error.message : tr('Unable to delete skill'), 'error'); return false }
+  }
+  async function toggleSkill(skill: Skill) {
+    const next = { ...skill, enabled: !skill.enabled };
+    if (demo) { setDemoSkills(current => current.map(item => item.id === skill.id ? next : item)); return true }
+    if (!online) { notice(tr('API OFFLINE'), 'error'); return false }
+    try { const response = await fetch('/api/skills/' + encodeURIComponent(skill.id) + '/' + (next.enabled ? 'enable' : 'disable'), { method: 'POST', signal: AbortSignal.timeout(15000) }); await readResponse(response, tr('Unable to update skill')); void reloadState(); return true } catch (error) { notice(error instanceof Error ? error.message : tr('Unable to update skill'), 'error'); return false }
+  }
+  async function assignSkills(agentId: string, skillIds: string[]) {
+    if (demo) { setDemoRoster(current => current.map(agent => agent.id === agentId ? { ...agent, skillIds } : agent)); return true }
+    if (!online) { notice(tr('API OFFLINE'), 'error'); return false }
+    const agent = agents.find(item => item.id === agentId); if (!agent) return false
+    try { const response = await fetch('/api/agents/' + encodeURIComponent(agentId), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...agent, skillIds }), signal: AbortSignal.timeout(15000) }); await readResponse(response, tr('Unable to assign skills')); void reloadState(); return true } catch (error) { notice(error instanceof Error ? error.message : tr('Unable to assign skills'), 'error'); return false }
+  }
   async function deleteAgent(id: string) {
     if (tasks.some(task => task.agentId === id && task.status === 'running')) { notice(tr('Agent is already working.'), 'error'); return false; }
     if (demo) setDemoRoster(current => current.filter(item => item.id !== id));
@@ -242,7 +269,7 @@ export default function App() {
       <a className="skip-link" href="#main-content">{tr('Skip to content')}</a>
       <Sidebar view={view} setView={setView} onNew={() => showNew()}/>
       <div className="app-main">
-        <header className="topbar"><div className="crumb"><span><Command size={15}/></span>{' ' + tr('My workspace') + ' '}<b>/</b><strong>{tr(view === 'studio' ? 'Office studio' : view === 'tasks' ? 'Activity & tasks' : view === 'team' ? 'Agent team' : 'Settings')}</strong><ChevronDown size={13}/></div>
+        <header className="topbar"><div className="crumb"><span><Command size={15}/></span>{' ' + tr('My workspace') + ' '}<b>/</b><strong>{tr(view === 'studio' ? 'Office studio' : view === 'tasks' ? 'Activity & tasks' : view === 'team' ? 'Agent team' : view === 'skills' ? 'Skill library' : view === 'reports' ? 'Reports' : 'Settings')}</strong><ChevronDown size={13}/></div>
           <div className="topbar-actions"><time>{formatTime(now)}</time><i/>{PUBLIC_DEMO ? <span className="api-badge on"><Wifi size={14}/>{tr('Demo environment')}</span> : <span className={cliReady ? 'api-badge on' : 'api-badge'}>{cliReady ? <Wifi size={14}/> : <WifiOff size={14}/>} {tr(cliReady ? 'READY' : online ? 'NOT FOUND' : 'API OFFLINE')}</span>}
             {PUBLIC_DEMO ? <span className="mode-btn demo"><Dot status="amber"/>{tr('DEMO MODE')}</span> : <button className={demo ? 'mode-btn demo' : 'mode-btn live'} aria-pressed={demo} onClick={() => changeMode(!demo)}><Dot status={demo ? 'amber' : online ? 'running' : 'failed'}/>{tr(demo ? 'DEMO MODE' : 'LIVE MODE')} <ChevronDown size={13}/></button>}
           </div>
@@ -254,7 +281,9 @@ export default function App() {
           </div>}
           {view === 'studio' && <Studio tasks={tasks} selected={inspectedAgent} setSelected={selectAgent} selectedTask={selectedTask} setSelectedTask={setSelectedTask} onNew={() => showNew()} demo={demo} ready={cliReady}/>}
           {view === 'tasks' && <TaskList tasks={tasks} onSelect={(id, taskId) => { setSelected(id); setSelectedTask(taskId); setView('studio'); }} cancel={cancel} canCancel={demo || online}/>}
-          {view === 'team' && <Team tasks={tasks} onTask={showNew} onSave={saveAgent} onDelete={deleteAgent} connected={demo || online} demo={demo}/>}
+          {view === 'team' && <Team tasks={tasks} skills={skills} onAssignSkills={assignSkills} onTask={showNew} onSave={saveAgent} onDelete={deleteAgent} connected={demo || online} demo={demo}/>}
+          {view === 'skills' && <Skills skills={skills} connected={demo || online} demo={demo} onSave={saveSkill} onDelete={deleteSkill} onToggle={toggleSkill}/> }
+          {view === 'reports' && <Reports tasks={tasks}/>}
           {view === 'settings' && <Settings workspace={workspace} setWorkspace={editWorkspace} demo={demo} setDemo={changeMode} server={server} online={online} publicPreview={PUBLIC_DEMO}/>}
         </main>
         <footer><span>© 2026 Agent Office <b>✳</b>{' ' + tr('Made for builders')}</span><span>v0.4.0 <i>·</i>{' ' + tr('Open source')}</span></footer>
